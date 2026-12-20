@@ -1,0 +1,155 @@
+# factorlab
+
+Multi-factor equity research built to be honest about what it can and can't show:
+
+1. **Point-in-time fundamentals** from SEC EDGAR, so a backtest only ever sees
+   numbers that had actually been filed by that date.
+2. **Historical backtest** (WRDS: CRSP / Compustat / I/B/E/S) to measure whether
+   there is an edge after costs.
+3. **Alpaca paper trading** to check that the live system does what the backtest
+   assumed.
+
+The research question, signal definitions and evaluation rules are fixed in
+[docs/research_plan.md](docs/research_plan.md) before any results are looked at.
+
+## Status
+
+| Component | State |
+|---|---|
+| EDGAR client (rate-limited, retrying) | done |
+| Ticker → CIK universe | done |
+| Company facts download + parquet cache | done |
+| Point-in-time values and TTM (trailing twelve months) | done |
+| Alpaca paper connection check | done |
+| Alpaca daily prices (raw, split-adjusted, total return) | done |
+| Split-aware point-in-time market cap | done |
+| Universe ranking (top N by market cap, liquidity screen) | done |
+| SEC submissions (SIC sectors, 8-K earnings dates) | done |
+| Factor engine (5 signals, sector-neutral scores, composite) | done |
+| Portfolio construction (correlation screen, capacity caps, variants B/C/D) | done |
+| Backtester (costs, FF5+Mom alpha, Deflated Sharpe, trial log, holdout lock) | done |
+| CRSP/Compustat data adapter | next (needs WRDS) |
+| Live paper runner (plan / trade / status / reconcile) | done |
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/).
+
+```powershell
+uv sync
+Copy-Item .env.example .env   # then edit .env with your own values
+```
+
+The project is pinned to Python 3.12 (`.python-version`); uv downloads it if needed.
+On Windows, keep the project in a short path (e.g. `C:\dev\factorlab`): deep
+paths exceed the 260-character limit and break package installs such as NumPy.
+
+In `.env`, set `SEC_USER_AGENT` to your name and email (SEC's fair-access rule),
+and your Alpaca **paper** keys. The code refuses to connect to a live Alpaca account.
+
+## Usage
+
+```powershell
+# Check your Alpaca paper account is reachable
+uv run python scripts/check_alpaca.py
+
+# Download the SEC ticker -> CIK map (NYSE + Nasdaq)
+uv run python scripts/fetch_universe.py
+
+# Download company facts for some tickers (cached for 7 days)
+uv run python scripts/fetch_facts.py AAPL MSFT NVDA
+
+# Point-in-time fundamentals snapshot as of a date
+uv run python scripts/snapshot.py AAPL MSFT NVDA --as-of 2024-06-30
+
+# Build the full universe (first run: ~15 min of SEC downloads + Alpaca prices)
+uv run python scripts/fetch_facts.py --all
+uv run python scripts/fetch_prices.py --all
+uv run python scripts/build_universe.py --as-of 2026-12-18 --top 1000
+
+# Score it (run fetch_submissions after fetch_facts, not alongside: SEC rate limit)
+uv run python scripts/fetch_submissions.py --all
+uv run python scripts/compute_factors.py --as-of 2026-12-18
+
+# Target portfolio (no orders placed). Variants: --downside-corr (D), --aum 1e9 (C)
+uv run python scripts/build_portfolio.py --as-of 2026-12-18
+
+# Backtest. Any period touching the holdout (2015+) is refused unless --final;
+# --diagnostics-only checks mechanics (turnover, costs, gaps) without returns.
+uv run python scripts/run_backtest.py --start 2019-01-01 --end 2026-11-30 --diagnostics-only
+
+# Tests
+uv run pytest
+```
+
+## How market cap works
+
+`market cap = raw close × share count × f(d) / f(t)`, where the share count was
+reported for date *d*, priced on date *t*, and `f = raw close / split-adjusted close`.
+The factor corrects for splits between the two dates (e.g. NVIDIA's 10:1 split in
+June 2024, when the latest filed count was still pre-split).
+
+The share count is the most recent of: cover-page shares (`dei`), balance-sheet
+shares, or quarterly weighted-average diluted shares. The last covers multi-class
+companies such as Meta that report nothing else without per-class detail. For
+companies with several listed classes (GOOGL/GOOG), the most liquid one is the
+trading line.
+
+## Live paper trading (monthly)
+
+| When | Command |
+|---|---|
+| Last trading day of the month, after 16:20 ET | `uv run python scripts/live.py plan` |
+| Next trading day, before 15:45 ET | `uv run python scripts/live.py trade` (dry run), then `--submit` |
+| That evening | `uv run python scripts/live.py reconcile` |
+| Any time | `uv run python scripts/live.py status` |
+
+To run `plan`, the dry-run `trade` and `reconcile` automatically on weekdays
+(calendar-aware: they do nothing on days with nothing to do), register Windows
+scheduled tasks from the project folder. `--submit` is never scheduled.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register_tasks.ps1          # add
+powershell -ExecutionPolicy Bypass -File scripts\register_tasks.ps1 -Remove  # remove
+```
+
+Output goes to `data\live\logs\<command>.log`.
+
+Orders are market-on-close, so live fills happen at the same price the backtest
+assumes (next day's close), and `reconcile` measures any slippage against it.
+Safety: paper accounts only; no order above 15% of equity; no margin; whole shares;
+refuses after the 15:45 ET cutoff or while another plan's orders are open; order IDs
+are deterministic, so re-running `trade --submit` can't place duplicates.
+
+## How point-in-time works
+
+SEC `companyfacts` lists every value a company reported, with the period it covers
+(`start`/`end`) and the date it was **filed**. For an as-of date *t*:
+
+- Only facts with `filed <= t` are visible. If a number was later restated, the
+  version visible at *t* is the latest one filed by *t*.
+- **Balance sheet items** (instants): the most recent period end.
+- **Flow items** (revenue, net income, cash flow) as **TTM**: 10-Qs report
+  year-to-date figures, especially for cash flow, so
+  `TTM = last fiscal year + current YTD − prior-year YTD`.
+- Values whose period ended more than 300 days before *t* are treated as stale.
+- Companies switch XBRL tags over time (e.g. `Revenues` →
+  `RevenueFromContractWithCustomerExcludingAssessedTax`). Each field lists fallback
+  tags and uses whichever has the most recent data.
+
+## Known limitations
+
+- `companyfacts` excludes values reported only with dimensions (e.g. per share
+  class). Market cap falls back to balance-sheet or diluted-average shares, but
+  Berkshire Hathaway has no usable count and drops out of the universe.
+- The SEC ticker map lists today's tickers only, so the live universe has
+  survivorship bias. Fine for paper trading; the backtest uses CRSP.
+- Alpaca price history starts in 2016.
+- Foreign filers using IFRS (20-F / 40-F) aren't covered.
+- Bank and insurance financial statements don't fit the cash-quality signal.
+
+## Data licensing
+
+- SEC EDGAR data is public.
+- WRDS data is licensed for academic use only: it must never be committed,
+  shared, or used after access ends. `data/` is git-ignored.
