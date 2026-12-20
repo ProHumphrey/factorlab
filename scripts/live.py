@@ -25,13 +25,13 @@ from factorlab.edgar import EdgarClient, EdgarNotFound
 from factorlab.edgar import facts as edgar_facts
 from factorlab.edgar import submissions as edgar_subs
 from factorlab.factors import EngineConfig, compute_factors
+from factorlab.sources import EdgarSource
 from factorlab.live.broker import MARKET_TZ, PaperBroker
 from factorlab.live.calendar import latest_signal_date, next_trading_day, trading_days_late
 from factorlab.live.orders import OrderPolicy, SafetyError, orders_frame, plan_orders
 from factorlab.portfolio import ConstructionConfig, construct_portfolio
 from factorlab.prices.alpaca_bars import fetch_daily_prices
 from factorlab.prices.store import load_prices, save_prices
-from factorlab.universe import rank_universe
 from factorlab.universe.ranking import median_dollar_volume
 
 s = get_settings()
@@ -108,9 +108,9 @@ def cmd_plan(args: argparse.Namespace) -> None:
         p = edgar_facts.facts_path(s.facts_dir, cik)
         return edgar_facts.load_facts(s.facts_dir, cik) if p.exists() else None
 
-    uni = rank_universe(tickers_map, facts_for, prices, signal)
-    fac = compute_factors(uni, facts_for, lambda c: edgar_subs.load_filings(s.submissions_dir, c),
-                          prices, signal, EngineConfig())
+    source = EdgarSource(facts_for, lambda c: edgar_subs.load_filings(s.submissions_dir, c), tickers_map)
+    uni = source.universe(prices, signal)
+    fac = compute_factors(uni, source, prices, signal, EngineConfig())
     pf = construct_portfolio(fac, prices, signal, ConstructionConfig())
 
     out = _plan_dir(signal)

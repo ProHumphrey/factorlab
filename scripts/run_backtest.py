@@ -5,6 +5,9 @@ Guardrails (docs/research_plan.md section 6):
 - --diagnostics-only runs the full pipeline but prints only mechanical checks
   (turnover, costs, holdings, data gaps): no returns, so nothing is learned about
   performance and nothing is logged as a trial.
+
+--source edgar (default) uses EDGAR + Alpaca, which is survivorship-biased and only
+fit for diagnostics; --source wrds uses CRSP + Compustat + I/B/E/S for research.
 """
 
 from __future__ import annotations
@@ -28,10 +31,13 @@ from factorlab.edgar.submissions import load_filings
 from factorlab.factors import EngineConfig
 from factorlab.portfolio import ConstructionConfig
 from factorlab.prices.store import load_prices
+from factorlab.sources import EdgarSource
+from factorlab.wrds import WrdsSource, load_wrds
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--source", choices=["edgar", "wrds"], default="edgar")
     p.add_argument("--start", required=True)
     p.add_argument("--end", required=True)
     p.add_argument("--frequency", choices=["monthly", "annual"], default="monthly")
@@ -50,25 +56,34 @@ def main() -> None:
     if not args.diagnostics_only:
         registry.check(end, args.final, args.force)
 
-    print("loading prices ...")
-    prices = load_prices(s.prices_dir)
-    tickers = pd.read_parquet(s.reference_dir / "tickers.parquet")
+    if args.source == "wrds":
+        data = load_wrds(s.wrds_dir, start, end)
+        prices, source = data.prices, WrdsSource(data)
+        targets_dir = root / "targets_wrds"
+    else:
+        print("loading prices ...")
+        prices = load_prices(s.prices_dir)
+        tickers = pd.read_parquet(s.reference_dir / "tickers.parquet")
+
+        @lru_cache(maxsize=None)
+        def facts_for(cik: int):
+            return load_facts(s.facts_dir, cik) if facts_path(s.facts_dir, cik).exists() else None
+
+        @lru_cache(maxsize=None)
+        def filings_for(cik: int):
+            return load_filings(s.submissions_dir, cik)
+
+        source = EdgarSource(facts_for, filings_for, tickers)
+        targets_dir = root / "targets"
     rets = returns_panel(prices)
     trading_days = rets.index
-
-    @lru_cache(maxsize=None)
-    def facts_for(cik: int):
-        return load_facts(s.facts_dir, cik) if facts_path(s.facts_dir, cik).exists() else None
-
-    @lru_cache(maxsize=None)
-    def filings_for(cik: int):
-        return load_filings(s.submissions_dir, cik)
+    if trading_days[-1] < end - pd.Timedelta(days=7):
+        print(f"note: price data ends {trading_days[-1]:%Y-%m-%d}, before --end")
 
     construction = ConstructionConfig(downside_only=args.downside_corr)
     engine = EngineConfig()
     dates = signal_dates(trading_days, start, end, args.frequency)
-    targets = build_targets(dates, tickers, facts_for, filings_for, prices,
-                            root / "targets", engine, construction)
+    targets = build_targets(dates, source, prices, targets_dir, engine, construction)
 
     def as_targets(column: str) -> list[Target]:
         out = []
@@ -104,7 +119,7 @@ def main() -> None:
     stats_gross = summary(daily["ret_gross"], bench.daily["ret_gross"], rf_daily)
     reg = factor_alpha(monthly_net, ff)
 
-    config = {"construction": asdict(construction), "engine": asdict(engine), "costs": asdict(costs),
+    config = {"source": args.source, "construction": asdict(construction), "engine": asdict(engine), "costs": asdict(costs),
               "frequency": args.frequency, "start": start, "end": end}
     run_id = registry.record(args.label, config, start, end, monthly_net, args.final, args.force)
     dsr = deflated_sharpe(monthly_net, registry.trial_sharpes())

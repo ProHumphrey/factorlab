@@ -12,6 +12,10 @@ dependencies = [
     "alpaca-py>=0.30",
 ]
 
+[project.optional-dependencies]
+# WRDS (CRSP/Compustat/I/B/E/S) for the historical backtest: uv sync --extra wrds
+wrds = ["psycopg[binary]>=3.2"]
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

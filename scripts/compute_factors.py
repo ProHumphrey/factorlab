@@ -15,6 +15,7 @@ from factorlab.config import get_settings
 from factorlab.edgar.facts import facts_path, load_facts
 from factorlab.edgar.submissions import load_filings
 from factorlab.factors import SIGNALS, compute_factors
+from factorlab.sources import EdgarSource
 from factorlab.prices.store import load_prices
 
 
@@ -36,9 +37,8 @@ def main() -> None:
     def facts_for(cik: int):
         return load_facts(s.facts_dir, cik) if facts_path(s.facts_dir, cik).exists() else None
 
-    df = compute_factors(
-        universe, facts_for, lambda cik: load_filings(s.submissions_dir, cik), prices, as_of
-    )
+    source = EdgarSource(facts_for, lambda cik: load_filings(s.submissions_dir, cik))
+    df = compute_factors(universe, source, prices, as_of)
     s.factors_dir.mkdir(parents=True, exist_ok=True)
     out = s.factors_dir / f"factors_{as_of:%Y-%m-%d}.parquet"
     df.to_parquet(out, index=False)

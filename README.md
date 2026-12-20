@@ -28,7 +28,7 @@ The research question, signal definitions and evaluation rules are fixed in
 | Factor engine (5 signals, sector-neutral scores, composite) | done |
 | Portfolio construction (correlation screen, capacity caps, variants B/C/D) | done |
 | Backtester (costs, FF5+Mom alpha, Deflated Sharpe, trial log, holdout lock) | done |
-| CRSP/Compustat data adapter | next (needs WRDS) |
+| WRDS adapter (CRSP / Compustat / I/B/E/S) | built and tested on synthetic data; waiting for WRDS access |
 | Live paper runner (plan / trade / status / reconcile) | done |
 
 ## Setup
@@ -81,6 +81,33 @@ uv run python scripts/run_backtest.py --start 2019-01-01 --end 2026-11-30 --diag
 # Tests
 uv run pytest
 ```
+
+## Historical data (WRDS)
+
+The research backtest uses CRSP (prices, delisting returns), Compustat (quarterly
+fundamentals) and I/B/E/S (earnings forecasts) through the same engine as the live
+runner: only the data source changes (`--source wrds`). Once your WRDS account is
+approved, add `WRDS_USERNAME=...` to `.env`, then:
+
+```powershell
+uv sync --extra wrds                      # installs the PostgreSQL driver
+uv run python scripts/wrds_check.py       # finds every table; prompts for password + Duo
+uv run python scripts/fetch_wrds.py       # 1995-2025 extracts into DATA_DIR/wrds (resumable)
+uv run python scripts/run_backtest.py --source wrds --start 2000-01-01 --end 2014-12-31
+```
+
+All table and column names live in `src/factorlab/wrds/schema.py`; `wrds_check.py`
+reports any that don't match. How the data is used (fixed in the research plan):
+
+- **Universe:** CRSP common shares (share codes 10/11) on NYSE, NYSE American and
+  Nasdaq, no blank-check companies; market cap sums a company's share classes; the most
+  liquid class trades. Stocks are keyed by permno, since tickers get reused.
+- **Returns:** CRSP total returns including delisting returns; a missing return for a
+  performance delisting is set to -30% (Shumway 1997).
+- **Fundamentals:** a quarter is known from its 10-Q/10-K filing date (or 90 days after
+  quarter end if unknown); flows are the sum of the last four known quarters.
+- **Surprise:** SUE from I/B/E/S, the actual minus the last median forecast before the
+  announcement, over the prior day's price. The live runner uses the price-reaction proxy.
 
 ## How market cap works
 

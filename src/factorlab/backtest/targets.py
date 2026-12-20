@@ -18,7 +18,7 @@ import pandas as pd
 
 from ..factors import EngineConfig, compute_factors
 from ..portfolio import ConstructionConfig, construct_portfolio
-from ..universe import rank_universe
+from ..sources.base import DataSource
 
 
 def config_key(engine: EngineConfig, construction: ConstructionConfig, universe: dict) -> str:
@@ -31,9 +31,7 @@ def config_key(engine: EngineConfig, construction: ConstructionConfig, universe:
 
 def build_targets(
     dates: pd.DatetimeIndex,
-    tickers: pd.DataFrame,
-    load_facts: Callable[[int], pd.DataFrame | None],
-    load_filings: Callable[[int], pd.DataFrame | None],
+    source: DataSource,
     prices: dict[str, pd.DataFrame],
     cache_root: Path,
     engine: EngineConfig = EngineConfig(),
@@ -56,11 +54,11 @@ def build_targets(
         if path.exists():
             out[d] = pd.read_parquet(path)
             continue
-        uni = rank_universe(tickers, load_facts, prices, d, **universe)
+        uni = source.universe(prices, d, **universe)
         if uni.empty:
             progress(f"{d:%Y-%m-%d}: empty universe, skipped")
             continue
-        fac = compute_factors(uni, load_facts, load_filings, prices, d, engine)
+        fac = compute_factors(uni, source, prices, d, engine)
         pf = construct_portfolio(fac, prices, d, construction)
         bench = uni.set_index("ticker")["market_cap"]
         frame = (

@@ -14,19 +14,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from statistics import NormalDist
-from typing import Callable
 
 import numpy as np
 import pandas as pd
 
-from ..fundamentals import field_value
+from ..sources.base import DataSource, EventContext
 from .sectors import ff12
 from .signals import (
     cash_return_on_capital,
     downside_deviation,
-    earnings_event_date,
     earnings_yield,
-    event_abnormal_return,
     momentum_12_1,
 )
 
@@ -87,39 +84,31 @@ def market_index(prices: dict[str, pd.DataFrame], tickers: list[str]) -> pd.Seri
 
 def raw_signals(
     universe: pd.DataFrame,
-    load_facts: Callable[[int], pd.DataFrame | None],
-    load_filings: Callable[[int], pd.DataFrame | None],
+    source: DataSource,
     prices: dict[str, pd.DataFrame],
     as_of: pd.Timestamp | str,
     filing_lag_days: int = 1,
 ) -> pd.DataFrame:
     """One row per universe company: sector + the five raw signals."""
     as_of = pd.Timestamp(as_of)
-    facts_as_of = as_of - pd.Timedelta(days=filing_lag_days)
+    known_as_of = as_of - pd.Timedelta(days=filing_lag_days)
     tickers = universe["ticker"].tolist()
     market = market_index(prices, tickers)
-    trading_days = market.index
+    ctx = EventContext(prices, market, market.index, as_of, known_as_of)
 
     rows = []
     for u in universe.itertuples(index=False):
-        facts = load_facts(u.cik)
-        filings = load_filings(u.cik)
+        company = getattr(u, source.key)
         px = prices[u.ticker]["close_adj"] if u.ticker in prices else pd.Series(dtype=float)
 
         def fv(name: str) -> float | None:
-            if facts is None:
-                return None
-            v = field_value(facts, name, facts_as_of)
-            return v.value if v else None
+            return source.fundamental(company, name, known_as_of)
 
-        sic = None
-        if filings is not None and not filings.empty and pd.notna(filings["sic"].iloc[0]):
-            sic = int(filings["sic"].iloc[0])
-
-        event = earnings_event_date(filings, facts_as_of, trading_days)
+        sic = source.sic(company, as_of)
+        event, surprise = source.surprise(company, u.ticker, ctx)
         rows.append(
             {
-                "cik": u.cik,
+                source.key: company,
                 "ticker": u.ticker,
                 "sic": sic,
                 "sector": ff12(sic),
@@ -130,9 +119,7 @@ def raw_signals(
                     fv("total_assets"), fv("current_liabilities"),
                 ),
                 "earnings_event": event,
-                "surprise": (
-                    event_abnormal_return(px, market, event, as_of) if event is not None else None
-                ),
+                "surprise": surprise,
                 "downside_dev": downside_deviation(px, as_of),
                 "momentum": momentum_12_1(px, as_of),
             }
@@ -168,13 +155,12 @@ def score(raw: pd.DataFrame, config: EngineConfig = EngineConfig()) -> pd.DataFr
 
 def compute_factors(
     universe: pd.DataFrame,
-    load_facts: Callable[[int], pd.DataFrame | None],
-    load_filings: Callable[[int], pd.DataFrame | None],
+    source: DataSource,
     prices: dict[str, pd.DataFrame],
     as_of: pd.Timestamp | str,
     config: EngineConfig = EngineConfig(),
 ) -> pd.DataFrame:
-    raw = raw_signals(universe, load_facts, load_filings, prices, as_of, config.filing_lag_days)
+    raw = raw_signals(universe, source, prices, as_of, config.filing_lag_days)
     out = score(raw, config)
     out.insert(0, "as_of", pd.Timestamp(as_of))
     return out

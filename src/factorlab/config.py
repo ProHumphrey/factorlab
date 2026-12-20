@@ -42,6 +42,11 @@ class Settings:
         return self.data_dir / "universe"
 
     @property
+    def wrds_dir(self) -> Path:
+        """Licensed WRDS extracts: never commit or share."""
+        return self.data_dir / "wrds"
+
+    @property
     def reference_dir(self) -> Path:
         return self.data_dir / "reference"
 

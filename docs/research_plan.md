@@ -108,3 +108,22 @@ probability < 0.95. This is a valid, publishable result.
   survivorship-biased) lies entirely inside it, so it is used only for diagnostics-only
   backtests (no returns shown, no trial logged) and live paper trading. All
   performance work waits for CRSP/Compustat: develop on 2000–2014, run 2015+ once.
+- 2026-12-20 (before any WRDS data was downloaded): WRDS definitions fixed.
+  - SUE = (I/B/E/S unadjusted actual quarterly EPS − median forecast from the last
+    summary before the announcement, ≤90 days old, restated across splits with CRSP's
+    cfacpr) / CRSP close on the trading day before the announcement. Known from the
+    announcement date, or the next day if at/after 16:00 ET or at an unknown time;
+    older than 100 days = missing (as for the live proxy). Links with WRDS score ≤ 2.
+  - Universe: CRSP share codes 10/11 on exchange codes 1–3, excluding SIC 6770 (blank
+    checks). Share code 10/11 also excludes ADRs, funds and REITs (code 18), which the
+    EDGAR universe includes; recorded as a known difference. Company market cap = sum
+    over its share classes (permco); the most liquid class is the trading line.
+  - Delisting: CRSP delisting returns compounded into the final day; missing returns
+    for codes 500 and 520–584 set to −30% (Shumway 1997), others to 0.
+  - Fundamentals: Compustat fundq (INDL/STD/D/C); available from the first 10-Q/10-K
+    filing date in comp.co_filedate, else quarter end + 90 days. TTM = sum of the last
+    four known, consecutive quarters; YTD cash-flow items differenced to quarters.
+    Same 300-day staleness limit as EDGAR. CRSP–Compustat link: CCM, link types LC/LU,
+    primary links preferred. SIC from CRSP's name history (point in time).
+  - CRSP's legacy format, used here, ends in December 2024, so the one-shot holdout
+    run covers 2015–2024.
