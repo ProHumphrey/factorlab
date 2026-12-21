@@ -75,6 +75,13 @@ least 3 of 5. Cash quality is not computed for Finance (FF12 "Money").
   - B. Equal weight, monthly rebalance
   - C. B + position cap at x% of 20-day ADV (capacity test)
   - D. B + correlations estimated on down-market months only
+  - Turnover controls, each on B, chosen on the 2000–2014 development period
+    net of costs (at most one carried into the holdout run):
+    - E. Surprise score decays linearly to zero over 100 days instead of
+      dropping out at 100 days
+    - F. Each signal's z-score averaged over the last 3 month-ends before the
+      composite is formed
+    - G. Wider buffer: keep a holding while ranked ≤ 60 instead of ≤ 45
 
 ## 6. Evaluation
 
@@ -137,3 +144,10 @@ probability < 0.95. This is a valid, publishable result.
   cutoff. 45 (1.5× the holding count) was fixed from that diagnostic alone, not
   tuned on returns. The no-buffer rule stays available (hold_rank=None) and is
   reported as a variant.
+- 2026-12-21 (before any returns were seen): turnover variants E–G registered.
+  Diagnostics-only attribution on EDGAR data (2019-01 to 2026-11, 94 month-on-month
+  changes, scripts/turnover_attribution.py) put 86% of the score drop in sold names
+  on surprise (45%) and momentum (41%); month-on-month rank correlation 0.65 for
+  surprise and 0.89 for momentum vs 0.96–0.99 for the other three. Signal weights
+  are not changed. E–G are tested on 2000–2014 WRDS data net of costs; every one
+  tried counts as a trial in the Deflated Sharpe Ratio.
