@@ -26,7 +26,7 @@ The research question, signal definitions and evaluation rules are fixed in
 | Universe ranking (top N by market cap, liquidity screen) | done |
 | SEC submissions (SIC sectors, 8-K earnings dates) | done |
 | Factor engine (5 signals, sector-neutral scores, composite) | done |
-| Portfolio construction (correlation screen, capacity caps, variants B/C/D) | done |
+| Portfolio construction (correlation screen, hold-rank buffer, capacity caps, variants B/C/D) | done |
 | Backtester (costs, FF5+Mom alpha, Deflated Sharpe, trial log, holdout lock) | done |
 | WRDS adapter (CRSP / Compustat / I/B/E/S) | built and tested on synthetic data; waiting for WRDS access |
 | Live paper runner (plan / trade / status / reconcile) | done |
@@ -78,6 +78,9 @@ uv run python scripts/build_portfolio.py --as-of 2026-12-18
 # --diagnostics-only checks mechanics (turnover, costs, gaps) without returns.
 uv run python scripts/run_backtest.py --start 2019-01-01 --end 2026-11-30 --diagnostics-only
 
+# Which signal drives turnover (scores and holdings only, no returns)
+uv run python scripts/turnover_attribution.py
+
 # Tests
 uv run pytest
 ```
@@ -108,6 +111,51 @@ reports any that don't match. How the data is used (fixed in the research plan):
   quarter end if unknown); flows are the sum of the last four known quarters.
 - **Surprise:** SUE from I/B/E/S, the actual minus the last median forecast before the
   announcement, over the prior day's price. The live runner uses the price-reaction proxy.
+
+## Turnover findings (diagnostics only)
+
+These come from diagnostics-only runs on EDGAR + Alpaca data (monthly, 2019-02 to
+2026-11, $10M AUM). That period lies inside the holdout, so **no returns were
+computed**: only turnover, modelled costs and how the scores move.
+
+**Turnover was too high, so a buffer was added.** With a strict top-30 cut the
+portfolio turned over 480% a year (one-way), a modelled cost drag of 164 bps a year.
+A holding is now kept until its rank falls below 45 (1.5× the holding count),
+chosen from that diagnostic alone:
+
+| Rule | Annual turnover | Cost drag |
+|---|---|---|
+| Top 30, no buffer | 480% | 164 bps |
+| Keep holdings ranked ≤ 45 (default) | 377% | 131 bps |
+
+**Two signals cause most of what remains.** For each holding sold because its rank
+fell below 45, `scripts/turnover_attribution.py` splits the fall in its composite
+score exactly into each signal's contribution:
+
+| Signal | Weight | Month-on-month rank correlation | Turnover of a top 30 on this signal alone | Share of the score drop in sold names |
+|---|---|---|---|---|
+| Surprise | 15% | 0.65 | 554% | **45%** |
+| Momentum | 30% | 0.89 | 453% | **41%** |
+| Value | 20% | 0.96 | 301% | 5% |
+| Cash quality | 20% | 0.97 | 161% | 5% |
+| Low downside | 15% | 0.99 | 152% | 4% |
+
+87% of sales were rank drops; the rest were names leaving the universe (6%) or
+failing the correlation screen (7%). Surprise resets every earnings season and
+momentum moves monthly; both are known to work over short horizons, so some of this
+turnover is the price of the signal rather than noise.
+
+**What happens next.** The signal weights stay as fixed in the research plan.
+Three turnover controls are registered (variants E–G in
+[docs/research_plan.md](docs/research_plan.md)) and will be compared net of costs on
+WRDS 2000–2014, the development period, where returns may be looked at:
+
+- **E:** the surprise score fades linearly to zero over 100 days instead of dropping out
+- **F:** each signal's score is averaged over the last 3 month-ends
+- **G:** wider buffer, keeping holdings ranked ≤ 60
+
+At most one is carried into the single holdout run, and every variant tried counts
+as a trial in the Deflated Sharpe Ratio.
 
 ## How market cap works
 
@@ -140,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File scripts\register_tasks.ps1          # a
 powershell -ExecutionPolicy Bypass -File scripts\register_tasks.ps1 -Remove  # remove
 ```
 
-Output goes to `data\live\logs\<command>.log`.
+Output goes to `<DATA_DIR>\live\logs\<command>.log`.
 
 Orders are market-on-close, so live fills happen at the same price the backtest
 assumes (next day's close), and `reconcile` measures any slippage against it.
