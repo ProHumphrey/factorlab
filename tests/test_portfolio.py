@@ -131,3 +131,41 @@ def test_downside_correlation_uses_down_months_only():
     down = correlation_matrix(rets, downside_only=True, min_down_periods=8)
     assert abs(full.loc["X", "Y"]) < 0.3
     assert down.loc["X", "Y"] > 0.8
+
+
+def _independent_corr(names):
+    return pd.DataFrame(np.eye(len(names)), index=names, columns=names)
+
+
+def test_buffer_keeps_incumbent_within_hold_rank():
+    names = list("ABCDEF")
+    cfg = ConstructionConfig(n_holdings=3, hold_rank=5)
+    # E was held and is ranked 5th: kept, displacing C (3rd)
+    selected, log = select_holdings(names, _independent_corr(names), cfg, incumbents=["E"])
+    assert selected == ["E", "A", "B"]
+    assert log.set_index("ticker").loc["E", "decision"] == "retained"
+    assert log["candidate_rank"].is_monotonic_increasing
+
+
+def test_buffer_drops_incumbent_below_hold_rank():
+    names = list("ABCDEF")
+    cfg = ConstructionConfig(n_holdings=3, hold_rank=5)
+    selected, _ = select_holdings(names, _independent_corr(names), cfg, incumbents=["F"])
+    assert selected == ["A", "B", "C"]
+
+
+def test_buffer_off_matches_plain_ranking():
+    names = list("ABCDEF")
+    cfg = ConstructionConfig(n_holdings=3, hold_rank=None)
+    selected, _ = select_holdings(names, _independent_corr(names), cfg, incumbents=["E"])
+    assert selected == ["A", "B", "C"]
+
+
+def test_buffered_incumbent_still_faces_correlation_screen():
+    names = list("ABCD")
+    corr = _independent_corr(names)
+    corr.loc["C", "D"] = corr.loc["D", "C"] = 0.9
+    cfg = ConstructionConfig(n_holdings=2, hold_rank=4)
+    selected, log = select_holdings(names, corr, cfg, incumbents=["C", "D"])
+    assert selected == ["C", "A"]  # D duplicates C, so it is skipped
+    assert log.set_index("ticker").loc["D", "decision"] == "skipped"

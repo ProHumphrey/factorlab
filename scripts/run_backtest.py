@@ -42,6 +42,7 @@ def main() -> None:
     p.add_argument("--end", required=True)
     p.add_argument("--frequency", choices=["monthly", "annual"], default="monthly")
     p.add_argument("--downside-corr", action="store_true", help="variant D")
+    p.add_argument("--no-buffer", action="store_true", help="no hold-rank buffer (pre-2026-12-21 rule)")
     p.add_argument("--aum", type=float, default=10e6, help="fund size for impact costs")
     p.add_argument("--label", default="")
     p.add_argument("--diagnostics-only", action="store_true")
@@ -80,7 +81,8 @@ def main() -> None:
     if trading_days[-1] < end - pd.Timedelta(days=7):
         print(f"note: price data ends {trading_days[-1]:%Y-%m-%d}, before --end")
 
-    construction = ConstructionConfig(downside_only=args.downside_corr)
+    construction = ConstructionConfig(downside_only=args.downside_corr,
+                                     hold_rank=None if args.no_buffer else ConstructionConfig.hold_rank)
     engine = EngineConfig()
     dates = signal_dates(trading_days, start, end, args.frequency)
     targets = build_targets(dates, source, prices, targets_dir, engine, construction)

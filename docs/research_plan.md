@@ -67,6 +67,9 @@ least 3 of 5. Cash quality is not computed for Finance (FF12 "Money").
   names already selected (3-year monthly total returns, ≥24 months of overlap),
   its correlation with any one exceeds 0.80 (near-duplicates) or its average
   correlation exceeds 0.50. Names without enough history are skipped.
+- Buffer: current holdings still ranked in the top 45 are considered first (same
+  correlation rules), then the remaining slots are filled from the top of the
+  ranking. A holding is sold only once it falls below rank 45.
 - Variants (all reported, none cherry-picked):
   - A. Equal weight, annual rebalance (the video's method)
   - B. Equal weight, monthly rebalance
@@ -127,3 +130,10 @@ probability < 0.95. This is a valid, publishable result.
     primary links preferred. SIC from CRSP's name history (point in time).
   - CRSP's legacy format, used here, ends in December 2024, so the one-shot holdout
     run covers 2015–2024.
+- 2026-12-21 (before any returns were seen): hold-rank buffer added (keep a holding
+  while ranked ≤ 45, fill the rest from the top). Reason: the diagnostics-only EDGAR
+  backtest (2019-02 to 2026-11, monthly) showed 480% one-way annual turnover and
+  164 bps/yr modelled cost drag at $10M, i.e. names churning around the rank-30
+  cutoff. 45 (1.5× the holding count) was fixed from that diagnostic alone, not
+  tuned on returns. The no-buffer rule stays available (hold_rank=None) and is
+  reported as a variant.

@@ -7,6 +7,10 @@
        (near-duplicates: two oil majors, two share classes), or
      - its average correlation exceeds `max_avg_corr` (adds little diversification).
    Names without enough return history are skipped. Every decision is logged.
+   Buffer: current holdings still ranked within `hold_rank` are considered
+   first (same correlation rules), then the remaining slots are filled from
+   the top of the ranking. A holding is sold only once it drops below
+   `hold_rank`, which cuts turnover from names hovering around the cutoff.
 3. Equal weights, optionally capped so no position exceeds `adv_pct` of its
    20-day median dollar volume at a given AUM (variant C, capacity test). Capped
    weight is redistributed to the other names; what can't be placed stays in cash.
@@ -16,6 +20,7 @@ Rebalance frequency (variants A/B) belongs to the backtester, not here.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,6 +34,7 @@ from .correlation import correlation_matrix, monthly_returns
 class ConstructionConfig:
     n_candidates: int = 200
     n_holdings: int = 30
+    hold_rank: int | None = 45  # keep a holding while ranked <= this; None = no buffer
     corr_months: int = 36
     min_corr_months: int = 24
     max_pair_corr: float = 0.80
@@ -51,24 +57,28 @@ class Portfolio:
 
 
 def select_holdings(
-    ranked_tickers: list[str], corr: pd.DataFrame, config: ConstructionConfig
+    ranked_tickers: list[str],
+    corr: pd.DataFrame,
+    config: ConstructionConfig,
+    incumbents: Iterable[str] = (),
 ) -> tuple[list[str], pd.DataFrame]:
     selected: list[str] = []
     log = []
-    for rank, t in enumerate(ranked_tickers, 1):
-        if len(selected) >= config.n_holdings:
-            break
+    decided: set[str] = set()
+
+    def consider(rank: int, t: str, label: str) -> None:
+        decided.add(t)
         if t not in corr.index or corr.loc[t].drop(t, errors="ignore").isna().all():
             log.append((rank, t, "skipped", "insufficient return history", np.nan, np.nan, None))
-            continue
+            return
         if not selected:
             selected.append(t)
-            log.append((rank, t, "selected", "", np.nan, np.nan, None))
-            continue
+            log.append((rank, t, label, "", np.nan, np.nan, None))
+            return
         c = corr.loc[t, selected]
         if c.isna().all():
             log.append((rank, t, "skipped", "insufficient overlapping history", np.nan, np.nan, None))
-            continue
+            return
         max_c, avg_c, closest = float(c.max()), float(c.mean()), str(c.idxmax())
         if max_c > config.max_pair_corr:
             log.append((rank, t, "skipped", f"corr {max_c:.2f} with {closest}", max_c, avg_c, closest))
@@ -76,11 +86,24 @@ def select_holdings(
             log.append((rank, t, "skipped", f"avg corr {avg_c:.2f}", max_c, avg_c, closest))
         else:
             selected.append(t)
-            log.append((rank, t, "selected", "", max_c, avg_c, closest))
+            log.append((rank, t, label, "", max_c, avg_c, closest))
+
+    held = set(incumbents)
+    if held and config.hold_rank:
+        for rank, t in enumerate(ranked_tickers[: config.hold_rank], 1):
+            if len(selected) >= config.n_holdings:
+                break
+            if t in held:
+                consider(rank, t, "retained")
+    for rank, t in enumerate(ranked_tickers, 1):
+        if len(selected) >= config.n_holdings:
+            break
+        if t not in decided:
+            consider(rank, t, "selected")
     decisions = pd.DataFrame(
         log,
         columns=["candidate_rank", "ticker", "decision", "reason", "max_corr", "avg_corr", "closest"],
-    )
+    ).sort_values("candidate_rank", kind="stable", ignore_index=True)
     return selected, decisions
 
 
@@ -119,8 +142,10 @@ def construct_portfolio(
     prices: dict[str, pd.DataFrame],
     as_of: pd.Timestamp | str,
     config: ConstructionConfig = ConstructionConfig(),
+    incumbents: Iterable[str] = (),
 ) -> Portfolio:
-    """factors: output of compute_factors (needs ticker, composite, composite_rank)."""
+    """factors: output of compute_factors (needs ticker, composite, composite_rank).
+    incumbents: names currently held, for the hold_rank buffer."""
     as_of = pd.Timestamp(as_of)
     ranked = factors.dropna(subset=["composite"]).sort_values("composite_rank")
     candidates = ranked["ticker"].head(config.n_candidates).tolist()
@@ -129,7 +154,7 @@ def construct_portfolio(
     corr = correlation_matrix(
         rets, config.downside_only, config.min_corr_months, config.min_down_months
     )
-    selected, decisions = select_holdings(candidates, corr, config)
+    selected, decisions = select_holdings(candidates, corr, config, incumbents)
 
     weights = pd.Series(1.0 / len(selected), index=selected) if selected else pd.Series(dtype=float)
     cash = 0.0

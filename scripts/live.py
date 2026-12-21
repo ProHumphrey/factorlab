@@ -94,11 +94,13 @@ def cmd_plan(args: argparse.Namespace) -> None:
     print(f"signal date {signal:%Y-%m-%d}, executes {next_trading_day(signal, days):%Y-%m-%d}")
 
     tickers_map = pd.read_parquet(s.reference_dir / "tickers.parquet")
+    positions = broker.state().positions
+    held = list(positions[positions > 0].index)  # for the hold_rank buffer
     if not args.no_refresh:
         cached = load_prices(s.prices_dir)
         pool = {t for t, df in cached.items()
                 if (median_dollar_volume(df, signal, 60) or 0) >= args.pool_min_dollar_volume}
-        pool |= set(broker.state().positions.index)
+        pool |= set(held)
         refresh_data(tickers_map, sorted(pool), signal)
 
     prices = load_prices(s.prices_dir)
@@ -111,7 +113,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
     source = EdgarSource(facts_for, lambda c: edgar_subs.load_filings(s.submissions_dir, c), tickers_map)
     uni = source.universe(prices, signal)
     fac = compute_factors(uni, source, prices, signal, EngineConfig())
-    pf = construct_portfolio(fac, prices, signal, ConstructionConfig())
+    pf = construct_portfolio(fac, prices, signal, ConstructionConfig(), incumbents=held)
 
     out = _plan_dir(signal)
     out.mkdir(parents=True, exist_ok=True)

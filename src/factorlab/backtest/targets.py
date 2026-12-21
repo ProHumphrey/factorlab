@@ -39,7 +39,10 @@ def build_targets(
     universe: dict | None = None,
     progress: Callable[[str], None] = print,
 ) -> dict[pd.Timestamp, pd.DataFrame]:
-    """signal date -> frame(ticker, weight, bench_weight)."""
+    """signal date -> frame(ticker, weight, bench_weight).
+
+    Dates are built in order: each portfolio depends on the previous one's
+    holdings (hold_rank buffer), so the cache must be filled sequentially."""
     universe = universe or {"top_n": 1000, "min_median_dollar_volume": 10e6}
     cache = cache_root / config_key(engine, construction, universe)
     cache.mkdir(parents=True, exist_ok=True)
@@ -49,17 +52,19 @@ def build_targets(
     ))
 
     out: dict[pd.Timestamp, pd.DataFrame] = {}
+    held: list[str] = []  # previous date's holdings, for the hold_rank buffer
     for i, d in enumerate(dates, 1):
         path = cache / f"{d:%Y-%m-%d}.parquet"
         if path.exists():
             out[d] = pd.read_parquet(path)
+            held = out[d].loc[out[d]["weight"] > 0, "ticker"].tolist()
             continue
         uni = source.universe(prices, d, **universe)
         if uni.empty:
             progress(f"{d:%Y-%m-%d}: empty universe, skipped")
             continue
         fac = compute_factors(uni, source, prices, d, engine)
-        pf = construct_portfolio(fac, prices, d, construction)
+        pf = construct_portfolio(fac, prices, d, construction, incumbents=held)
         bench = uni.set_index("ticker")["market_cap"]
         frame = (
             pd.DataFrame({"weight": pf.weights, "bench_weight": bench / bench.sum()})
@@ -69,6 +74,7 @@ def build_targets(
         )
         frame.to_parquet(path, index=False)
         out[d] = frame
+        held = list(pf.weights.index[pf.weights > 0])
         progress(f"[{i}/{len(dates)}] {d:%Y-%m-%d}: {len(pf.weights)} holdings, "
                  f"universe {len(uni)}")
     return out
