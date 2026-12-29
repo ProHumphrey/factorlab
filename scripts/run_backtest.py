@@ -50,6 +50,8 @@ def main() -> None:
     p.add_argument("--smooth", type=int, default=None, metavar="MONTHS",
                    help="variant F: average each score over this many month-ends (3)")
     p.add_argument("--aum", type=float, default=10e6, help="fund size for impact costs")
+    p.add_argument("--capacity", action="store_true",
+                   help="variant C: cap positions at 5%% of 20-day volume at --aum (use 1e9)")
     p.add_argument("--label", default="")
     p.add_argument("--diagnostics-only", action="store_true")
     p.add_argument("--final", action="store_true", help="the single pre-registered holdout run")
@@ -89,6 +91,7 @@ def main() -> None:
     if args.smooth and args.frequency != "monthly":
         p.error("--smooth averages month-end scores: use --frequency monthly")
     construction = ConstructionConfig(downside_only=args.downside_corr,
+                                     aum=args.aum if args.capacity else None,
                                      hold_rank=None if args.no_buffer else args.hold_rank)
     engine = EngineConfig(surprise_decay_days=100 if args.surprise_decay else None,
                           smooth_months=args.smooth)

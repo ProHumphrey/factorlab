@@ -158,10 +158,17 @@ def score(
     if config.surprise_decay_days:
         if as_of is None:
             raise ValueError("surprise_decay_days needs as_of")
-        known_as_of = pd.Timestamp(as_of) - pd.Timedelta(days=config.filing_lag_days)
-        df["z_surprise"] = df["z_surprise"] * surprise_decay(
-            df["earnings_event"], known_as_of, config.surprise_decay_days
-        )
+        return decay_surprise(df, config, as_of)
+    return combine(df, config)
+
+
+def decay_surprise(df: pd.DataFrame, config: EngineConfig, as_of: pd.Timestamp | str) -> pd.DataFrame:
+    """Variant E applied to undecayed scores: fade z_surprise, then re-rank."""
+    known_as_of = pd.Timestamp(as_of) - pd.Timedelta(days=config.filing_lag_days)
+    df = df.copy()
+    df["z_surprise"] = df["z_surprise"] * surprise_decay(
+        df["earnings_event"], known_as_of, config.surprise_decay_days
+    )
     return combine(df, config)
 
 

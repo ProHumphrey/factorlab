@@ -45,3 +45,13 @@ def rolling_liquidity(
     adv = (close * volume).rolling(window, min_periods=window // 2).median().shift(1)
     sigma = close_adj.pct_change(fill_method=None).rolling(window, min_periods=window // 2).std().shift(1)
     return adv, sigma
+
+
+def recost(daily: pd.DataFrame, half_spread_bps: float, base_bps: float) -> pd.Series:
+    """Net returns of a finished simulation under another half-spread.
+
+    The spread is charged on every dollar traded (twice the one-way turnover), so
+    moving it shifts each day's cost linearly; impact is unchanged. Exact, except that
+    the flat charge for stocks with unknown volume moves too (slightly conservative)."""
+    extra = 2.0 * daily["turnover"] * (half_spread_bps - base_bps) / 1e4
+    return (1 + daily["ret_gross"]) * (1 - (daily["cost"] + extra)) - 1

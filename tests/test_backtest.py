@@ -228,3 +228,58 @@ def test_build_targets_feeds_variant_f_history_across_resume(tmp_path, monkeypat
     tg.build_targets(dates[:3], Source(), {}, tmp_path, engine, progress=lambda m: None)
     tg.build_targets(dates, Source(), {}, tmp_path, engine, progress=lambda m: None)  # resume
     assert [seen[d] for d in dates] == pytest.approx([1.0, 1.5, 2.0, 3.0])
+
+
+def test_recost_matches_a_fresh_simulation():
+    from factorlab.backtest.costs import recost
+    rng = np.random.default_rng(3)
+    idx = pd.bdate_range("2020-01-06", periods=30)
+    rets = pd.DataFrame(rng.normal(0, 0.02, (30, 3)), index=idx, columns=list("ABC"))
+    adv = pd.DataFrame(1e8, index=idx, columns=list("ABC"))
+    sigma = pd.DataFrame(0.02, index=idx, columns=list("ABC"))
+    t = [Target(idx[0], idx[0], pd.Series({"A": 0.5, "B": 0.5})),
+         Target(idx[9], idx[10], pd.Series({"B": 0.3, "C": 0.7}))]
+    base = simulate(t, rets, adv, sigma, CostModel(half_spread_bps=5)).daily
+    fresh = simulate(t, rets, adv, sigma, CostModel(half_spread_bps=20)).daily
+    assert recost(base, 20, 5).to_numpy() == pytest.approx(fresh["ret_net"].to_numpy(), abs=1e-12)
+    assert recost(base, 5, 5).to_numpy() == pytest.approx(base["ret_net"].to_numpy(), abs=1e-12)
+
+
+def test_targets_from_another_start_or_frequency_are_never_reused(tmp_path, monkeypatch):
+    """A short run must not leave portfolios (built from an empty book) for a longer one."""
+    from types import SimpleNamespace
+
+    import factorlab.backtest.targets as tg
+
+    dates = pd.date_range("2002-11-30", periods=26, freq="ME")
+    seen, scored = [], []
+
+    class Source:
+        def universe(self, prices, d, **kw):
+            return pd.DataFrame({"ticker": ["A"], "market_cap": [1.0]})
+
+    def fake_factors(uni, source, prices, d, engine):
+        scored.append(d)
+        return pd.DataFrame({"ticker": ["A"], "z_value": [0.0]})
+
+    def fake_portfolio(fac, prices, d, construction, incumbents=()):
+        seen.append((d, list(incumbents)))
+        return SimpleNamespace(weights=pd.Series({"A": 1.0}))
+
+    monkeypatch.setattr(tg, "compute_factors", fake_factors)
+    monkeypatch.setattr(tg, "construct_portfolio", fake_portfolio)
+    run = lambda ds: tg.build_targets(ds, Source(), {}, tmp_path, progress=lambda m: None)  # noqa: E731
+    run(dates[2:5])                       # short run from January 2003
+    seen.clear()
+    run(dates)
+    assert len(seen) == 26 and all(held == ["A"] for _, held in seen[1:])
+    assert len(scored) == 26              # scores are shared, so none computed twice
+    seen.clear()
+    run(dates[[1, 13, 25]])               # annual run on the same settings
+    assert len(seen) == 3
+    seen.clear()
+    run(dates)
+    assert not seen                       # an identical run is fully cached
+    next(tmp_path.glob("*/from_2002-11-30_monthly/2004-10-31.parquet")).unlink()
+    run(dates)
+    assert [d for d, _ in seen] == list(dates[23:])   # a gap rebuilds what follows

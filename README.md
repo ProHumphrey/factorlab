@@ -79,6 +79,12 @@ uv run python scripts/build_portfolio.py --as-of 2026-12-18
 uv run python scripts/run_backtest.py --start 2019-01-01 --end 2026-11-30 --diagnostics-only
 # Turnover variants: --surprise-decay (E), --smooth 3 (F), --hold-rank 60 (G)
 
+# Every registered variant on 2000-2014 (WRDS), resumable; each is logged as a trial
+uv run python scripts/run_variants.py
+
+# Re-cost the latest recorded run at 10 and 20 bps half-spread (records no trial)
+uv run python scripts/cost_check.py
+
 # Which signal drives turnover (scores and holdings only, no returns)
 uv run python scripts/turnover_attribution.py
 

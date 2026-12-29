@@ -88,6 +88,8 @@ least 3 of 5. Cash quality is not computed for Finance (FF12 "Money").
 - Period: as long as data allows (target 2000–present); 2000–2014 for development,
   2015–present held out and run **once**.
 - Costs: half-spread + square-root market-impact model; report gross and net.
+  Main result: 5 bps half-spread. Cost check: the same portfolios re-costed at 10 and
+  20 bps, reported next to the main result; not extra trials, never used to choose.
 - Metrics: annualised excess return vs benchmark, Sharpe, Sortino, max drawdown,
   turnover, Fama-French 5-factor + momentum alpha with Newey-West t-stats.
 - Multiple testing: report every variant tried; use the Deflated Sharpe Ratio
@@ -162,3 +164,12 @@ probability < 0.95. This is a valid, publishable result.
   treated as a data error and replaced by the 90-day fallback, to avoid look-ahead.
   Loading skips companies none of whose share classes traded $10M on at least 20 days:
   they can't pass the universe's $10M median-volume screen, so results don't change.
+- 2026-12-29 (first 2000–2014 run in progress, no returns seen yet): cost check at 10
+  and 20 bps half-spread added. The flat 5 bps is too low for the early years: US
+  stocks finished moving from fractions to penny ticks only in 2001. The 5 bps main
+  result stays as fixed in advance, so early-period net returns are flattered.
+- 2026-12-29 (after seeing the default strategy B on 2000–2014, before any other
+  variant): remaining details fixed. Variant C uses a $1B fund for both the position
+  cap and the impact costs (at $10M the cap never binds). Variant A's first signal is
+  1999-12-31, so it trades from January 2000. The no-buffer rule is run as a variant.
+  All are run by scripts/run_variants.py and all are reported.

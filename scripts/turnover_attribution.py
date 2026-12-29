@@ -1,7 +1,7 @@
 """Which signal drives turnover? Diagnostics only: uses scores and holdings, never returns.
 
 Reads the cached backtest targets (holdings per month) and recomputes the factor
-scores for the same dates, caching them under DATA_DIR/backtests/factors/<key>/.
+scores for the same dates, sharing the backtester's saved scores.
 Reports, per signal:
 
 1. Score persistence: month-over-month Spearman correlation of each z-score
@@ -25,7 +25,7 @@ import pandas as pd
 
 from factorlab.backtest.schedule import signal_dates
 from factorlab.backtest.simulate import returns_panel
-from factorlab.backtest.targets import config_key
+from factorlab.backtest.targets import chain_dir, config_key, scores_dir
 from factorlab.config import get_settings
 from factorlab.edgar.facts import facts_path, load_facts
 from factorlab.edgar.submissions import load_filings
@@ -58,10 +58,7 @@ def main() -> None:
     s = get_settings()
     root = s.data_dir / "backtests"
     engine, construction = EngineConfig(), ConstructionConfig()
-    targets_dir = root / "targets" / config_key(engine, construction, UNIVERSE)
-    if not targets_dir.exists():
-        raise SystemExit(f"no cached targets at {targets_dir}: run run_backtest.py --diagnostics-only first")
-    factors_dir = root / "factors" / config_key(engine, ConstructionConfig(hold_rank=None), UNIVERSE)
+    factors_dir = scores_dir(root / "targets", engine, UNIVERSE)
     factors_dir.mkdir(parents=True, exist_ok=True)
 
     print("loading prices ...")
@@ -78,6 +75,9 @@ def main() -> None:
 
     source = EdgarSource(facts_for, filings_for, tickers)
     dates = signal_dates(returns_panel(prices).index, pd.Timestamp(args.start), pd.Timestamp(args.end), "monthly")
+    targets_dir = chain_dir(root / "targets" / config_key(engine, construction, UNIVERSE), dates)
+    if not targets_dir.exists():
+        raise SystemExit(f"no cached targets at {targets_dir}: run run_backtest.py --diagnostics-only first")
 
     facs: dict[pd.Timestamp, pd.DataFrame] = {}
     holds: dict[pd.Timestamp, set[str]] = {}
