@@ -151,3 +151,14 @@ probability < 0.95. This is a valid, publishable result.
   surprise and 0.89 for momentum vs 0.96–0.99 for the other three. Signal weights
   are not changed. E–G are tested on 2000–2014 WRDS data net of costs; every one
   tried counts as a trial in the Deflated Sharpe Ratio.
+- 2026-12-21 (before any returns were seen): E–G implementation details. E multiplies
+  the surprise z-score by max(0, 1 − age/100), age in days from the event's first
+  reaction day to the date data is known; the surprise still counts as available
+  (weight renormalisation unchanged). F averages each z-score over the months where it
+  was available among this and the previous two month-ends, then forms the composite.
+  Flags: run_backtest.py --surprise-decay (E), --smooth 3 (F), --hold-rank 60 (G).
+- 2026-12-29 (WRDS data downloaded, before any returns were seen): a 10-Q/10-K filing
+  date less than 10 days after the quarter end (186 of 746,730 firm-quarters) is
+  treated as a data error and replaced by the 90-day fallback, to avoid look-ahead.
+  Loading skips companies none of whose share classes traded $10M on at least 20 days:
+  they can't pass the universe's $10M median-volume screen, so results don't change.

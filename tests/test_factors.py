@@ -194,3 +194,69 @@ def test_ranking_order():
     out = score(df, EngineConfig())
     assert out["composite_rank"].tolist() == list(range(1, 11))
     assert out["composite"].is_monotonic_decreasing
+
+
+# --- turnover variants E (surprise decay) and F (score smoothing) -----------------
+
+def test_surprise_decay_is_linear_and_neutral_without_date():
+    from factorlab.factors.engine import surprise_decay
+    known = pd.Timestamp("2024-06-30")
+    events = pd.Series(pd.to_datetime(["2024-06-30", "2024-05-11", "2024-03-22", "2024-01-01", None]))
+    w = surprise_decay(events, known, 100)
+    assert w.tolist() == pytest.approx([1.0, 0.5, 0.0, 0.0, 1.0])
+
+
+def test_variant_e_scales_only_the_surprise_score():
+    df = raw_frame()
+    as_of = pd.Timestamp("2024-07-01")  # known as of 2024-06-30 with 1-day lag
+    df["earnings_event"] = pd.Timestamp("2024-05-11")  # 50 days old -> half weight
+    base = score(df, EngineConfig(), as_of).set_index("ticker")
+    decayed = score(df, EngineConfig(surprise_decay_days=100), as_of).set_index("ticker")
+    assert decayed["z_surprise"].to_numpy() == pytest.approx(0.5 * base.loc[decayed.index, "z_surprise"].to_numpy())
+    assert decayed["z_momentum"].to_numpy() == pytest.approx(base.loc[decayed.index, "z_momentum"].to_numpy())
+
+
+def test_variant_e_needs_as_of():
+    df = raw_frame()
+    df["earnings_event"] = pd.Timestamp("2024-05-11")
+    with pytest.raises(ValueError):
+        score(df, EngineConfig(surprise_decay_days=100))
+
+
+def test_variant_f_averages_available_scores():
+    from factorlab.factors import smooth_scores
+    cfg = EngineConfig(smooth_months=3)
+    cols = ["z_value", "z_cash_quality", "z_surprise", "z_low_downside", "z_momentum"]
+
+    def frame(tickers, val):
+        f = pd.DataFrame({"ticker": tickers})
+        for c in cols:
+            f[c] = val
+        return f
+
+    cur = frame(["A", "B"], 1.0)
+    prev1 = frame(["A"], -1.0)
+    prev1.loc[0, "z_surprise"] = np.nan  # missing that month: ignored, not zero
+    prev2 = frame(["A", "B"], 0.0)
+    older = frame(["A", "B"], 100.0)  # 4th month back: outside the window
+    out = smooth_scores(cur, [prev1, prev2, older], cfg).set_index("ticker")
+    assert out.loc["A", "z_value"] == pytest.approx(0.0)  # (1 - 1 + 0) / 3
+    assert out.loc["A", "z_surprise"] == pytest.approx(0.5)  # (1 + 0) / 2
+    assert out.loc["B", "z_value"] == pytest.approx(0.5)  # B absent last month
+    assert set(out.index) == {"A", "B"} and out["composite_rank"].tolist() == [1, 2]
+
+
+def test_variant_f_off_returns_current_unchanged():
+    from factorlab.factors import smooth_scores
+    cur = score(raw_frame(), EngineConfig())
+    assert smooth_scores(cur, [cur], EngineConfig()) is cur
+
+
+def test_cache_key_unchanged_while_variants_off():
+    from factorlab.backtest.targets import config_key
+    from factorlab.portfolio import ConstructionConfig
+    u = {"top_n": 1000, "min_median_dollar_volume": 10e6}
+    base = config_key(EngineConfig(), ConstructionConfig(), u)
+    assert base == "ed91f333e78c"  # the 2026-12-21 buffered cache
+    assert config_key(EngineConfig(smooth_months=3), ConstructionConfig(), u) != base
+    assert config_key(EngineConfig(surprise_decay_days=100), ConstructionConfig(), u) != base

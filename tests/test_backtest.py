@@ -193,3 +193,38 @@ def test_trials_are_logged(tmp_path):
                    pd.Series([0.01, 0.02, -0.01, 0.005 * i]))
     assert len(reg.trial_sharpes()) == 3
     assert not reg.lock_path.exists()
+
+
+def test_build_targets_feeds_variant_f_history_across_resume(tmp_path, monkeypatch):
+    """Month k scores every name k; with smooth_months=3 the portfolio must see the
+    mean of the last three months, also after resuming from the cache."""
+    from types import SimpleNamespace
+
+    import factorlab.backtest.targets as tg
+    from factorlab.factors import EngineConfig
+    from factorlab.factors.engine import SIGNALS
+
+    dates = pd.DatetimeIndex(pd.date_range("2020-01-31", periods=4, freq="ME"))
+    month = {d: k for k, d in enumerate(dates, 1)}
+    seen = {}
+
+    class Source:
+        def universe(self, prices, d, **kw):
+            return pd.DataFrame({"ticker": ["A", "B", "C"], "market_cap": [3.0, 2.0, 1.0]})
+
+    def fake_factors(uni, source, prices, d, engine):
+        f = pd.DataFrame({"ticker": uni["ticker"]})
+        for s in SIGNALS:
+            f[f"z_{s}"] = float(month[d])
+        return f
+
+    def fake_portfolio(fac, prices, d, construction, incumbents=()):
+        seen[d] = fac.set_index("ticker")["z_value"].mean()
+        return SimpleNamespace(weights=pd.Series(1 / 3, index=["A", "B", "C"]))
+
+    monkeypatch.setattr(tg, "compute_factors", fake_factors)
+    monkeypatch.setattr(tg, "construct_portfolio", fake_portfolio)
+    engine = EngineConfig(smooth_months=3)
+    tg.build_targets(dates[:3], Source(), {}, tmp_path, engine, progress=lambda m: None)
+    tg.build_targets(dates, Source(), {}, tmp_path, engine, progress=lambda m: None)  # resume
+    assert [seen[d] for d in dates] == pytest.approx([1.0, 1.5, 2.0, 3.0])

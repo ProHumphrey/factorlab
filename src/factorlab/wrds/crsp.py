@@ -41,9 +41,12 @@ def delisting_returns(delist: pd.DataFrame) -> pd.DataFrame:
 
 
 def price_frames(
-    daily: pd.DataFrame, delist: pd.DataFrame | None = None
+    daily: pd.DataFrame, delist: pd.DataFrame | None = None,
+    calendar: pd.DatetimeIndex | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Long CRSP daily rows -> permno string -> frame indexed by date."""
+    """Long CRSP daily rows -> permno string -> frame indexed by date.
+
+    calendar: all trading days, needed when `daily` is only a slice of the stocks."""
     df = daily.copy()
     df["permno"] = df["permno"].astype("int64")
     df["date"] = pd.to_datetime(df["date"])
@@ -52,7 +55,8 @@ def price_frames(
         dl = delisting_returns(delist)
         # a delisting dated after the last trade earns its return on the next
         # trading day of the CRSP calendar
-        calendar = pd.DatetimeIndex(np.sort(df["date"].unique()))
+        if calendar is None:
+            calendar = pd.DatetimeIndex(np.sort(df["date"].unique()))
         pos = calendar.searchsorted(dl["dlstdt"])
         dl = dl[pos < len(calendar)].assign(date=calendar[pos[pos < len(calendar)]])
         dl = dl.groupby(["permno", "date"], as_index=False)["dlret"].first()

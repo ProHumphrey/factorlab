@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import pandas as pd
 
 from ..sources.base import EventContext
@@ -19,6 +20,11 @@ from .ibes import IbesSurprise
 # only ever removes stocks too small to matter on any date).
 MIN_CAP_EVER = 250e6
 LOOKBACK_YEARS = 4   # 3-year downside risk, 36-month correlations, 12-1 momentum
+# Likewise the universe needs a 60-day median dollar volume of at least $10M, so a
+# company none of whose share classes traded $10M on 20 days is never eligible.
+LIQUID_DOLLAR_VOLUME = 10e6   # must not exceed the universe's own screen
+MIN_LIQUID_DAYS = 20
+PRICE_SLICES = 8   # prices are loaded in this many groups of stocks
 
 
 @dataclass
@@ -30,11 +36,38 @@ class WrdsData:
     surprise: IbesSurprise | None
 
 
+def loadable_permnos(
+    root: Path, years: range, names: pd.DataFrame, min_cap_ever: float = MIN_CAP_EVER,
+    min_liquid_days: int = MIN_LIQUID_DAYS,
+) -> tuple[list[int], pd.DatetimeIndex]:
+    """(permnos that could ever enter the universe, trading days), one year at a time."""
+    big: set[int] = set()
+    liquid_days, days = [], []
+    for y in years:
+        d = read_dataset(root, "crsp_daily", range(y, y + 1), ["permno", "date", "prc", "vol", "shrout"])
+        if d is None or d.empty:
+            continue
+        prc = d["prc"].abs()
+        big |= set(d.loc[prc * d["shrout"] * 1000.0 >= min_cap_ever, "permno"].astype("int64"))
+        liquid_days.append((prc * d["vol"] >= LIQUID_DOLLAR_VOLUME).groupby(d["permno"]).sum())
+        days.append(d["date"].unique())
+    if not days:
+        raise FileNotFoundError("crsp_daily not downloaded; run scripts/fetch_wrds.py")
+    count = pd.concat(liquid_days).groupby(level=0).sum()
+    liquid = set(count.index[count >= min_liquid_days].astype("int64"))
+    # keep every class of a company with a liquid class: its market cap sums them all
+    companies = names.loc[names["permno"].isin(liquid), "permco"].unique()
+    classes = set(names.loc[names["permco"].isin(companies), "permno"].astype("int64"))
+    calendar = pd.DatetimeIndex(sorted(set(pd.to_datetime(np.concatenate(days)))))
+    return sorted(big & classes), calendar
+
+
 def load_wrds(
     root: Path,
     start: pd.Timestamp,
     end: pd.Timestamp,
     min_cap_ever: float = MIN_CAP_EVER,
+    min_liquid_days: int = MIN_LIQUID_DAYS,
     progress: Callable[[str], None] = print,
 ) -> WrdsData:
     first = pd.Timestamp(start).year - LOOKBACK_YEARS
@@ -47,27 +80,39 @@ def load_wrds(
         return df
 
     progress("loading CRSP daily ...")
-    daily = need("crsp_daily", years)
-    cap = daily["prc"].abs() * daily["shrout"] * 1000.0
-    daily = daily[daily["permno"].isin(daily.loc[cap >= min_cap_ever, "permno"].unique())]
-    prices = price_frames(daily, read_dataset(root, "crsp_delist"))
+    names = need("crsp_names")
+    permnos, calendar = loadable_permnos(root, years, names, min_cap_ever, min_liquid_days)
+    delist = read_dataset(root, "crsp_delist")
+    prices: dict[str, pd.DataFrame] = {}
+    for k in range(PRICE_SLICES):
+        part = permnos[k::PRICE_SLICES]
+        if part:
+            daily = read_dataset(root, "crsp_daily", years, filters=[("permno", "in", part)])
+            dl = None if delist is None else delist[delist["permno"].isin(part)]
+            prices |= price_frames(daily, dl, calendar)
     progress(f"  {len(prices):,} stocks")
 
     progress("loading Compustat ...")
-    fundq = prepare_fundq(need("comp_fundq", range(first, pd.Timestamp(end).year + 1)),
-                          read_dataset(root, "comp_filedate"))
+    ccm = need("ccm_link")
+    ccm = ccm[ccm["lpermno"].isin(permnos)]
+    firms = [("gvkey", "in", sorted(ccm["gvkey"].unique()))]
+    fundq = prepare_fundq(read_dataset(root, "comp_fundq", years, filters=firms),
+                          read_dataset(root, "comp_filedate", filters=firms))
 
-    actuals = read_dataset(root, "ibes_actuals")
-    consensus = read_dataset(root, "ibes_consensus", years)
     ibes_link = read_dataset(root, "ibes_link")
+    actuals = consensus = None
+    if ibes_link is not None:
+        ibes_link = ibes_link[ibes_link["permno"].isin(permnos)]
+        followed = [("ticker", "in", sorted(ibes_link["ticker"].unique()))]
+        actuals = read_dataset(root, "ibes_actuals", filters=followed)
+        consensus = read_dataset(root, "ibes_consensus", years, filters=followed)
     surprise = None
     if actuals is not None and consensus is not None and ibes_link is not None:
         surprise = IbesSurprise(actuals, consensus, ibes_link)
     else:
         progress("I/B/E/S not downloaded: the surprise signal will be missing")
 
-    return WrdsData(prices, need("crsp_names"), CompustatFundamentals(fundq),
-                    CcmLink(need("ccm_link")), surprise)
+    return WrdsData(prices, names, CompustatFundamentals(fundq), CcmLink(ccm), surprise)
 
 
 @dataclass

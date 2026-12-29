@@ -13,6 +13,7 @@ Licence: WRDS data stays on this machine. DATA_DIR is outside the repo and
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -23,6 +24,7 @@ from .schema import TABLES
 
 COMMON_SHARES = (10, 11)
 MAIN_EXCHANGES = (1, 2, 3)   # NYSE, NYSE American, Nasdaq
+MIN_FREE_GB = 2.0            # stop rather than fill the disk
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,21 @@ def dataset_path(root: Path, name: str, year: int | None = None) -> Path:
     return root / name / f"{year}.parquet" if year is not None else root / f"{name}.parquet"
 
 
+def _save(df: pd.DataFrame, path: Path) -> None:
+    """Write via a temporary file, so an interrupted write never looks complete."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    df.to_parquet(tmp, index=False)
+    tmp.replace(path)
+
+
+def _check_space(root: Path) -> None:
+    free = shutil.disk_usage(root).free / 1e9
+    if free < MIN_FREE_GB:
+        raise SystemExit(f"only {free:.1f} GB free on the data drive: free up space and "
+                         "run this again (finished files are kept)")
+
+
 def download(
     conn,
     root: Path,
@@ -103,10 +120,10 @@ def download(
                 path = dataset_path(root, name, year)
                 if path.exists() and not refresh and year != end_year:
                     continue
+                _check_space(root)
                 sql, params = build_sql(ds, tables, f"{year}-01-01", f"{year}-12-31")
                 df = conn.query(sql, params)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                df.to_parquet(path, index=False)
+                _save(df, path)
                 total += len(df)
                 progress(f"{name} {year}: {len(df):,} rows")
             written[name] = total
@@ -115,22 +132,29 @@ def download(
             if path.exists() and not refresh:
                 continue
             sql, params = build_sql(ds, tables, f"{start_year}-01-01", f"{end_year}-12-31")
+            _check_space(root)
             df = conn.query(sql, params)
-            df.to_parquet(path, index=False)
+            _save(df, path)
             written[name] = len(df)
             progress(f"{name}: {len(df):,} rows")
     (root / "tables.json").write_text(json.dumps(tables, indent=2))
     return written
 
 
-def read_dataset(root: Path, name: str, years: range | None = None) -> pd.DataFrame | None:
-    """Load a downloaded dataset (all years, or only `years`); None if absent."""
+def read_dataset(
+    root: Path, name: str, years: range | None = None,
+    columns: list[str] | None = None, filters: list | None = None,
+) -> pd.DataFrame | None:
+    """Load a downloaded dataset (all years, or only `years`); None if absent.
+    `columns` and `filters` are passed to read_parquet, to keep memory down."""
     if DATASETS[name].yearly:
         paths = sorted((root / name).glob("*.parquet"))
         if years is not None:
             paths = [p for p in paths if int(p.stem) in years]
         if not paths:
             return None
-        return pd.concat([pd.read_parquet(p) for p in paths], ignore_index=True)
+        parts = [pd.read_parquet(p, columns=columns, filters=filters) for p in paths]
+        parts = [p for p in parts if not p.empty] or parts[:1]   # an empty year has no types
+        return pd.concat(parts, ignore_index=True)
     path = dataset_path(root, name)
-    return pd.read_parquet(path) if path.exists() else None
+    return pd.read_parquet(path, columns=columns, filters=filters) if path.exists() else None

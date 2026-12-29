@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 FALLBACK_AVAILABLE_DAYS = 90
+MIN_FILING_LAG_DAYS = 10   # an earlier "filing date" is a data error: use the fallback
 MAX_STALENESS_DAYS = 300   # same as the EDGAR pipeline
 
 # concepts.FIELDS name -> (column after prepare_fundq, kind)
@@ -64,7 +65,9 @@ def prepare_fundq(fundq: pd.DataFrame, filedates: pd.DataFrame | None = None) ->
         first = f.groupby(["gvkey", "datadate"], as_index=False)["filedate"].min()
         first["datadate"] = pd.to_datetime(first["datadate"])
         df = df.merge(first, on=["gvkey", "datadate"], how="left")
-        df["available"] = pd.to_datetime(df["filedate"]).fillna(df["available"])
+        filed = pd.to_datetime(df["filedate"])
+        plausible = (filed - df["datadate"]).dt.days >= MIN_FILING_LAG_DAYS
+        df["available"] = filed.where(plausible).fillna(df["available"])
         df = df.drop(columns="filedate")
     return df.sort_values(["gvkey", "datadate"]).reset_index(drop=True)
 

@@ -8,7 +8,8 @@ import pytest
 
 from factorlab.factors import compute_factors
 from factorlab.wrds.compustat import CcmLink, CompustatFundamentals, prepare_fundq
-from factorlab.wrds.connection import resolve_table
+from factorlab.wrds import connection, download as download_mod
+from factorlab.wrds.connection import WrdsConnection, resolve_table
 from factorlab.wrds.crsp import SHUMWAY_DLRET, crsp_universe, price_frames
 from factorlab.wrds.download import DATASETS, build_sql, download, read_dataset
 from factorlab.wrds.ibes import IbesSurprise, available_date
@@ -271,3 +272,95 @@ def test_wrds_source_feeds_the_factor_engine():
     assert fac["value"].notna().all() and fac["cash_quality"].notna().all()
     assert fac["momentum"].notna().all() and fac["surprise"].isna().all()
     assert set(fac["sector"]) <= {"BusEq", "Hlth"}        # SIC 3570 / 2834 from CRSP names
+
+
+class FakeCursor:
+    """Stands in for a psycopg server-side cursor over fixed rows."""
+
+    def __init__(self, names, rows):
+        from types import SimpleNamespace
+        self.description = [SimpleNamespace(name=n) for n in names]
+        self.rows = list(rows)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        pass
+
+    def fetchmany(self, n):
+        out, self.rows = self.rows[:n], self.rows[n:]
+        return out
+
+
+def _query(monkeypatch, names, rows, batch=2):
+    from types import SimpleNamespace
+    monkeypatch.setattr(connection, "BATCH_ROWS", batch)
+    raw = SimpleNamespace(cursor=lambda name: FakeCursor(names, rows))
+    return WrdsConnection(raw).query("select 1")
+
+
+def test_query_batches_keep_types_across_all_null_batches(monkeypatch):
+    from decimal import Decimal
+    d = dt.date(2010, 1, 4)
+    rows = [(1, None, None, None), (2, None, None, None),      # first batch: all null
+            (3, Decimal("1.5"), d, "a"), (4, None, None, None), (5, 2.5, d, "b")]
+    df = _query(monkeypatch, ["permno", "ret", "date", "name"], rows)
+    assert df["permno"].tolist() == [1, 2, 3, 4, 5]
+    assert df["ret"].dtype == "float64" and df["ret"].isna().sum() == 3
+    assert pd.api.types.is_datetime64_any_dtype(df["date"]) and df["date"].iloc[2] == T("2010-01-04")
+    assert df["name"].iloc[2] == "a" and df["name"].isna().sum() == 3
+
+
+def test_query_with_no_rows_keeps_columns(monkeypatch):
+    df = _query(monkeypatch, ["a", "b"], [])
+    assert df.empty and list(df.columns) == ["a", "b"]
+
+
+def test_download_stops_before_filling_the_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(download_mod, "MIN_FREE_GB", float("inf"))
+    conn = FakeConn()
+    tables = {k: v.candidates[0] for k, v in TABLES.items()}
+    with pytest.raises(SystemExit, match="free up space"):
+        download(conn, tmp_path, tables, 2001, 2001, only=["crsp_daily"], progress=lambda m: None)
+    assert not conn.queries
+
+
+def test_implausibly_early_filing_date_uses_fallback():
+    q = pd.DataFrame({"gvkey": ["1", "1"], "datadate": [T("2010-03-31"), T("2010-06-30")],
+                      "fyearq": [2010, 2010], "fqtr": [1, 2], "oancfy": [1.0, 2.0], "capxy": [1.0, 2.0]})
+    fd = pd.DataFrame({"gvkey": ["1", "1"], "datadate": q["datadate"], "srctype": ["10Q", "10Q"],
+                       "filedate": [T("2010-03-31"), T("2010-08-05")]})
+    assert prepare_fundq(q, fd)["available"].tolist() == [T("2010-06-29"), T("2010-08-05")]
+
+
+def test_load_wrds_in_slices_matches_loading_everything(tmp_path):
+    from factorlab.wrds.source import load_wrds
+    days = pd.bdate_range("2009-01-01", "2010-12-31")
+    rng = np.random.default_rng(0)
+    frames = [daily_rows(p, days, prc=50.0 + p, ret=rng.normal(0, 0.01, len(days)),
+                         shrout=1e5) for p in range(1, 12)]
+    daily = pd.concat(frames, ignore_index=True)
+    daily["vol"] = np.where(daily["permno"] >= 10, 10.0, 1e6)      # 10 and 11 never liquid
+    (tmp_path / "crsp_daily").mkdir()
+    (tmp_path / "comp_fundq").mkdir()
+    for y, g in daily.groupby(daily["date"].dt.year):
+        g.to_parquet(tmp_path / "crsp_daily" / f"{y}.parquet", index=False)
+    names = pd.DataFrame({"permno": range(1, 12), "permco": [*range(1, 10), 9, 11],  # 10: 2nd class of 9
+                          "namedt": T("2000-01-01"), "nameendt": T("2024-12-31")})
+    names.to_parquet(tmp_path / "crsp_names.parquet", index=False)
+    delist = pd.DataFrame({"permno": [2], "dlstdt": [days[-3]], "dlstcd": [552], "dlret": [-0.5]})
+    delist.to_parquet(tmp_path / "crsp_delist.parquet", index=False)
+    pd.DataFrame({"gvkey": ["001"], "lpermno": [1.0], "linktype": ["LC"], "linkprim": ["P"],
+                  "linkdt": [T("2000-01-01")], "linkenddt": [pd.NaT]}).to_parquet(tmp_path / "ccm_link.parquet")
+    pd.DataFrame({"gvkey": ["001", "002"], "datadate": T("2010-03-31"), "fyearq": 2010, "fqtr": 1,
+                  "oancfy": 1.0, "capxy": 1.0, "atq": 5.0}).to_parquet(tmp_path / "comp_fundq" / "2010.parquet")
+
+    data = load_wrds(tmp_path, T("2010-01-01"), T("2010-12-31"), progress=lambda m: None)
+    full = price_frames(daily, delist)
+    assert set(data.prices) == {str(p) for p in range(1, 11)}      # 11 dropped, 10 kept with 9
+    for p, frame in data.prices.items():
+        pd.testing.assert_frame_equal(frame, full[p], check_freq=False)

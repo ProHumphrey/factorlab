@@ -43,6 +43,12 @@ def main() -> None:
     p.add_argument("--frequency", choices=["monthly", "annual"], default="monthly")
     p.add_argument("--downside-corr", action="store_true", help="variant D")
     p.add_argument("--no-buffer", action="store_true", help="no hold-rank buffer (pre-2026-12-21 rule)")
+    p.add_argument("--hold-rank", type=int, default=ConstructionConfig.hold_rank,
+                   help="keep a holding while ranked <= this (default 45; variant G: 60)")
+    p.add_argument("--surprise-decay", action="store_true",
+                   help="variant E: surprise score fades to zero over 100 days")
+    p.add_argument("--smooth", type=int, default=None, metavar="MONTHS",
+                   help="variant F: average each score over this many month-ends (3)")
     p.add_argument("--aum", type=float, default=10e6, help="fund size for impact costs")
     p.add_argument("--label", default="")
     p.add_argument("--diagnostics-only", action="store_true")
@@ -76,16 +82,23 @@ def main() -> None:
 
         source = EdgarSource(facts_for, filings_for, tickers)
         targets_dir = root / "targets"
-    rets = returns_panel(prices)
-    trading_days = rets.index
+    trading_days = pd.DatetimeIndex(sorted(set().union(*(df.index for df in prices.values()))))
     if trading_days[-1] < end - pd.Timedelta(days=7):
         print(f"note: price data ends {trading_days[-1]:%Y-%m-%d}, before --end")
 
+    if args.smooth and args.frequency != "monthly":
+        p.error("--smooth averages month-end scores: use --frequency monthly")
     construction = ConstructionConfig(downside_only=args.downside_corr,
-                                     hold_rank=None if args.no_buffer else ConstructionConfig.hold_rank)
-    engine = EngineConfig()
+                                     hold_rank=None if args.no_buffer else args.hold_rank)
+    engine = EngineConfig(surprise_decay_days=100 if args.surprise_decay else None,
+                          smooth_months=args.smooth)
     dates = signal_dates(trading_days, start, end, args.frequency)
     targets = build_targets(dates, source, prices, targets_dir, engine, construction)
+
+    # wide tables only for names that were ever in the portfolio or the benchmark
+    used = sorted(set().union(*(f["ticker"] for f in targets.values())) & set(prices))
+    prices = {t: prices[t] for t in used}
+    rets = returns_panel(prices).reindex(trading_days)
 
     def as_targets(column: str) -> list[Target]:
         out = []

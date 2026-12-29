@@ -8,10 +8,18 @@ are pooled together so tiny groups don't produce extreme scores.
 
 The composite is the weighted mean of the available scores, with weights
 renormalised over what's available; a company needs at least `min_signals`.
+
+Turnover variants (docs/research_plan.md section 5), off by default:
+- E, `surprise_decay_days`: the surprise z-score fades linearly to zero with the
+  age of the earnings event instead of switching off when the event goes stale.
+- F, `smooth_months`: each z-score is averaged (over the values available) across
+  this and the previous months' scores before the composite is formed; see
+  `smooth_scores`, which the backtester calls with earlier months' frames.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from statistics import NormalDist
 
@@ -49,6 +57,8 @@ class EngineConfig:
     min_sector_size: int = 5
     filing_lag_days: int = 1
     clip: float = 3.0
+    surprise_decay_days: int | None = None  # variant E (100)
+    smooth_months: int | None = None  # variant F (3)
 
 
 def normal_scores(values: pd.Series) -> pd.Series:
@@ -131,7 +141,11 @@ def raw_signals(
     return df
 
 
-def score(raw: pd.DataFrame, config: EngineConfig = EngineConfig()) -> pd.DataFrame:
+def score(
+    raw: pd.DataFrame,
+    config: EngineConfig = EngineConfig(),
+    as_of: pd.Timestamp | str | None = None,
+) -> pd.DataFrame:
     """Add z_<signal> columns, the composite, and its rank."""
     df = raw.copy()
     for sig in SIGNALS:
@@ -141,7 +155,25 @@ def score(raw: pd.DataFrame, config: EngineConfig = EngineConfig()) -> pd.DataFr
         df[f"z_{sig}"] = sector_neutral_scores(
             values, df["sector"], config.min_sector_size, config.clip
         )
+    if config.surprise_decay_days:
+        if as_of is None:
+            raise ValueError("surprise_decay_days needs as_of")
+        known_as_of = pd.Timestamp(as_of) - pd.Timedelta(days=config.filing_lag_days)
+        df["z_surprise"] = df["z_surprise"] * surprise_decay(
+            df["earnings_event"], known_as_of, config.surprise_decay_days
+        )
+    return combine(df, config)
 
+
+def surprise_decay(events: pd.Series, known_as_of: pd.Timestamp, days: int) -> pd.Series:
+    """Linear fade from 1 on the event day to 0 after `days`; no event date -> 1."""
+    age = (known_as_of - pd.to_datetime(events)).dt.days
+    return (1.0 - age / days).clip(0.0, 1.0).fillna(1.0)
+
+
+def combine(df: pd.DataFrame, config: EngineConfig = EngineConfig()) -> pd.DataFrame:
+    """Composite = weighted mean of the available z-scores; rank it."""
+    df = df.copy()
     z = df[[f"z_{s}" for s in SIGNALS]].to_numpy(dtype=float)
     w = np.array([config.weights.get(s, 0.0) for s in SIGNALS])
     available = ~np.isnan(z)
@@ -153,6 +185,27 @@ def score(raw: pd.DataFrame, config: EngineConfig = EngineConfig()) -> pd.DataFr
     return df.sort_values("composite_rank", na_position="last").reset_index(drop=True)
 
 
+def smooth_scores(
+    current: pd.DataFrame, history: list[pd.DataFrame], config: EngineConfig = EngineConfig()
+) -> pd.DataFrame:
+    """Variant F: replace each z-score with its mean over `current` and the earlier
+    frames in `history` (most recent first; only the first smooth_months - 1 are
+    used), ignoring months where it was missing. Rows stay those of `current`."""
+    keep = (config.smooth_months or 1) - 1
+    if keep <= 0 or not history:
+        return current
+    cols = [f"z_{s}" for s in SIGNALS]
+    idx = current["ticker"]
+    stack = [current.set_index("ticker")[cols]]
+    stack += [h.drop_duplicates("ticker").set_index("ticker")[cols].reindex(idx) for h in history[:keep]]
+    with warnings.catch_warnings():  # all-NaN cells stay NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mean = np.nanmean(np.stack([f.to_numpy(dtype=float) for f in stack]), axis=0)
+    out = current.copy()
+    out[cols] = mean
+    return combine(out, config)
+
+
 def compute_factors(
     universe: pd.DataFrame,
     source: DataSource,
@@ -161,6 +214,6 @@ def compute_factors(
     config: EngineConfig = EngineConfig(),
 ) -> pd.DataFrame:
     raw = raw_signals(universe, source, prices, as_of, config.filing_lag_days)
-    out = score(raw, config)
+    out = score(raw, config, as_of)
     out.insert(0, "as_of", pd.Timestamp(as_of))
     return out

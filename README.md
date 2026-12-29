@@ -28,7 +28,7 @@ The research question, signal definitions and evaluation rules are fixed in
 | Factor engine (5 signals, sector-neutral scores, composite) | done |
 | Portfolio construction (correlation screen, hold-rank buffer, capacity caps, variants B/C/D) | done |
 | Backtester (costs, FF5+Mom alpha, Deflated Sharpe, trial log, holdout lock) | done |
-| WRDS adapter (CRSP / Compustat / I/B/E/S) | built and tested on synthetic data; waiting for WRDS access |
+| WRDS adapter (CRSP / Compustat / I/B/E/S) | connected; 1995–2024 data downloaded and checked, backtests next |
 | Live paper runner (plan / trade / status / reconcile) | done |
 
 ## Setup
@@ -77,6 +77,7 @@ uv run python scripts/build_portfolio.py --as-of 2026-12-18
 # Backtest. Any period touching the holdout (2015+) is refused unless --final;
 # --diagnostics-only checks mechanics (turnover, costs, gaps) without returns.
 uv run python scripts/run_backtest.py --start 2019-01-01 --end 2026-11-30 --diagnostics-only
+# Turnover variants: --surprise-decay (E), --smooth 3 (F), --hold-rank 60 (G)
 
 # Which signal drives turnover (scores and holdings only, no returns)
 uv run python scripts/turnover_attribution.py

@@ -19,6 +19,7 @@ from .schema import TABLES, TableSpec, split_name
 HOST = "wrds-pgdata.wharton.upenn.edu"
 PORT = 9737
 DBNAME = "wrds"
+BATCH_ROWS = 100_000
 
 
 class WrdsConnection:
@@ -47,10 +48,15 @@ class WrdsConnection:
         return cls(conn)
 
     def query(self, sql: str, params: tuple | dict | None = None) -> pd.DataFrame:
-        with self._conn.cursor() as cur:
+        """Run a query, fetching in batches from a server-side cursor: a year of CRSP
+        daily data as Python objects all at once would need gigabytes of memory."""
+        with self._conn.cursor(name="factorlab") as cur:
             cur.execute(sql, params)
             columns = [c.name for c in cur.description]
-            return normalise(pd.DataFrame(cur.fetchall(), columns=columns))
+            chunks = []
+            while rows := cur.fetchmany(BATCH_ROWS):
+                chunks.append(normalise(pd.DataFrame(rows, columns=columns)))
+        return combine_chunks(chunks, columns)
 
     def columns(self, qualified: str) -> set[str] | None:
         """Column names of a table/view, or None if it doesn't exist or isn't visible."""
@@ -78,6 +84,25 @@ def normalise(df: pd.DataFrame) -> pd.DataFrame:
         elif isinstance(first, decimal.Decimal):
             df[col] = pd.to_numeric(df[col].astype(float))
     return df
+
+
+def combine_chunks(chunks: list[pd.DataFrame], columns: list[str]) -> pd.DataFrame:
+    """Concatenate batches. A column that is entirely null in one batch has no type
+    there, so it takes its type from the batches that do have values."""
+    if not chunks:
+        return pd.DataFrame(columns=columns)
+    out = {}
+    for col in columns:
+        typed = [c[col] for c in chunks if c[col].notna().any()]
+        if not typed:
+            out[col] = pd.concat([c[col] for c in chunks], ignore_index=True)
+            continue
+        dtype = typed[0].dtype
+        if pd.api.types.is_integer_dtype(dtype):
+            dtype = "float64"  # an all-null batch can't be integer
+        parts = [c[col] if c[col].notna().any() else c[col].astype(dtype) for c in chunks]
+        out[col] = pd.concat(parts, ignore_index=True)
+    return pd.DataFrame(out)
 
 
 def resolve_table(conn, spec: TableSpec) -> tuple[str | None, dict[str, set[str]]]:

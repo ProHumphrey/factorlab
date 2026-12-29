@@ -7,7 +7,7 @@ renamed table or column is a one-line fix here rather than a debugging session.
 
 Names follow the legacy CRSP "SIZ" format (crsp.dsf etc.), which CRSP froze at the
 end of 2024; the newer "CIZ" format uses different names and isn't covered yet.
-None of this has been checked against WRDS yet: run wrds_check.py first.
+All names below were found on WRDS on 2026-12-23 (University of Toronto access).
 """
 
 from __future__ import annotations
